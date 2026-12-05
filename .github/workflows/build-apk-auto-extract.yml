@@ -19,43 +19,41 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      # 1. Checkout
+
+      # 1. Checkout repository
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # 2. Java
+      # 2. Setup Java
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
 
-      # 3. Android SDK setup without additional packages
+      # 3. Setup Android SDK
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
         with:
           accept-android-sdk-licenses: true
           packages: ''
 
-      # 4. Install SDK packages separately
+      # 4. Install Android SDK packages
       - name: Install Android SDK packages
         shell: bash
         run: |
           set -euo pipefail
 
-          echo "Android SDK location:"
-          echo "$ANDROID_HOME"
-
-          yes | sdkmanager --sdk_root="$ANDROID_HOME" --licenses
+          echo "Installing Android SDK packages..."
 
           sdkmanager --sdk_root="$ANDROID_HOME" --install \
             "platform-tools" \
             "platforms;android-35" \
             "build-tools;35.0.0"
 
-          echo "Android SDK packages installed."
+          echo "Android SDK installation successful!"
 
-      # 5. Extract ZIP
+      # 5. Extract uploaded ZIP
       - name: Extract uploaded project ZIP
         shell: bash
         run: |
@@ -85,7 +83,9 @@ jobs:
           ))
 
           if not candidates:
-              raise SystemExit("ERROR: Project ZIP not found!")
+              raise SystemExit(
+                  "ERROR: Signal Pro project ZIP not found!"
+              )
 
           output = root / "_signalpro_extracted"
           output.mkdir(exist_ok=True)
@@ -95,11 +95,16 @@ jobs:
 
               with ZipFile(archive) as zf:
                   for member in zf.infolist():
-                      target = (output / member.filename).resolve()
+                      target = (
+                          output / member.filename
+                      ).resolve()
 
-                      if not target.is_relative_to(output.resolve()):
+                      if not target.is_relative_to(
+                          output.resolve()
+                      ):
                           raise SystemExit(
-                              "Unsafe ZIP entry: " + member.filename
+                              "Unsafe ZIP entry: " +
+                              member.filename
                           )
 
                   zf.extractall(output)
@@ -131,9 +136,9 @@ jobs:
 
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-          echo "Project found: $PROJECT_DIR"
+          echo "Android project found: $PROJECT_DIR"
 
-      # 7. Gradle
+      # 7. Setup Gradle
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
@@ -149,7 +154,9 @@ jobs:
 
           if [ -f "./gradlew" ]; then
             chmod +x ./gradlew
+
             ./gradlew --no-daemon assembleDebug
+
           else
             gradle --no-daemon assembleDebug
           fi
@@ -166,7 +173,7 @@ jobs:
             -print -quit)"
 
           if [ -z "$APK_PATH" ]; then
-            echo "::error::APK not found!"
+            echo "::error::APK file not found!"
             exit 1
           fi
 
