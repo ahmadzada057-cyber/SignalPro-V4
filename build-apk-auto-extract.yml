@@ -1,0 +1,135 @@
+name: Build Signal Pro APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # Put SignalPro-V4-Professional-Modular.zip in the repository root.
+      # This step extracts it automatically. If no archive is present,
+      # the workflow builds the Android project already committed to the repo.
+      - name: Extract uploaded SignalPro ZIP automatically
+        shell: bash
+        run: |
+          set -euo pipefail
+          ARCHIVE="$(find . -maxdepth 2 -type f \
+            \( -iname 'SignalPro-V4-Professional-Modular.zip' -o -iname 'SignalPro-Android.zip' \) \
+            -print -quit)"
+
+          if [ -n "$ARCHIVE" ]; then
+            echo "Found source archive: $ARCHIVE"
+            DEST="$RUNNER_TEMP/signalpro-extracted"
+            rm -rf "$DEST"
+            mkdir -p "$DEST"
+            unzip -q "$ARCHIVE" -d "$DEST"
+            SETTINGS_FILE="$(find "$DEST" -type f \
+              \( -name settings.gradle -o -name settings.gradle.kts \) -print -quit)"
+            if [ -z "$SETTINGS_FILE" ]; then
+              echo "ERROR: ZIP extracted, but settings.gradle/settings.gradle.kts was not found."
+              exit 1
+            fi
+            PROJECT_DIR="$(dirname "$SETTINGS_FILE")"
+            echo "Using extracted Android project: $PROJECT_DIR"
+          else
+            echo "No SignalPro ZIP found; looking for an already-extracted Android project."
+            SETTINGS_FILE="$(find . -type f \
+              \( -name settings.gradle -o -name settings.gradle.kts \) \
+              -not -path './.git/*' -print -quit)"
+            if [ -z "$SETTINGS_FILE" ]; then
+              echo "ERROR: Upload SignalPro-V4-Professional-Modular.zip to the repository root."
+              exit 1
+            fi
+            PROJECT_DIR="$(dirname "$SETTINGS_FILE")"
+          fi
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+      - name: Validate modular HTML, CSS, JavaScript and backend
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import os, re
+          from pathlib import Path
+
+          project = Path(os.environ["PROJECT_DIR"])
+          assets = project / "app/src/main/assets"
+          html_file = assets / "index.html"
+          if not html_file.is_file():
+              raise SystemExit(f"Missing Android WebView entry point: {html_file}")
+
+          html = html_file.read_text(encoding="utf-8")
+          required = ["style.css", "app-config.js", "data/coinversa-client.js"]
+          for name in required:
+              if not (assets / name).is_file():
+                  raise SystemExit(f"Missing required asset: {name}")
+
+          scripts = re.findall(r'<script src="([^"]+)"', html)
+          if not scripts:
+              raise SystemExit("No local or remote runtime scripts found in index.html")
+          for name in scripts:
+              if name.startswith(("https://", "http://")):
+                  continue
+              if not (assets / name).is_file():
+                  raise SystemExit(f"Missing script referenced by index.html: {name}")
+
+          if 'href="style.css"' not in html and "href='style.css'" not in html:
+              raise SystemExit("index.html is missing its style.css reference")
+          if html.lstrip().startswith("```") or html.rstrip().endswith("```"):
+              raise SystemExit("Remove Markdown code fences from index.html")
+
+          backend = project / "backend"
+          if not (backend / "server.mjs").is_file() or not (backend / "package.json").is_file():
+              raise SystemExit("Missing Coinversa backend source")
+
+          print(f"Validated Android project: {project}")
+          print(f"Validated {len(scripts)} ordered runtime script references")
+          PY
+
+          while IFS= read -r -d '' file; do
+            node --check "$file"
+          done < <(find "$PROJECT_DIR/app/src/main/assets" -type f -name '*.js' -print0)
+          node --check "$PROJECT_DIR/backend/server.mjs"
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          accept-android-sdk-licenses: true
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build APK
+        run: gradle -p "$PROJECT_DIR" --no-daemon assembleDebug
+
+      - name: Prepare APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="$(find "$PROJECT_DIR" -path '*/app/build/outputs/apk/debug/app-debug.apk' -print -quit)"
+          test -n "$APK"
+          cp "$APK" Signal-Pro.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Signal-Pro-APK
+          path: Signal-Pro.apk
+          if-no-files-found: error
