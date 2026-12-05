@@ -1,3 +1,4 @@
+
 name: Build Signal Pro APK
 
 on:
@@ -16,102 +17,112 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
+      # 1. Checkout repository
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      # 2. Setup Java
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
 
+      # 3. Setup Android SDK
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
         with:
           accept-android-sdk-licenses: true
+          packages: |
+            platform-tools
+            platforms;android-35
+            build-tools;35.0.0
 
-      # IMPORTANT: extract the uploaded source ZIP BEFORE searching for Gradle.
+      # 4. Automatically extract uploaded ZIP
       - name: Extract uploaded project ZIP
-        id: extract
-        shell: bash
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          from zipfile import ZipFile
-          import os
-
-          root = Path.cwd()
-          candidates = [
-              p for p in root.rglob("*.zip")
-              if ".git" not in p.parts
-              and "build" not in p.parts
-          ]
-
-          # Prefer the V4 source archive if more than one ZIP is present.
-          candidates.sort(key=lambda p: (
-              "v4" not in p.name.lower(),
-              "professional" not in p.name.lower(),
-              p.name.lower()
-          ))
-
-          if not candidates:
-              print("No source ZIP found. Upload the project ZIP to the repository, then run this workflow.")
-              raise SystemExit(1)
-
-          extracted = root / "_signalpro_extracted"
-          extracted.mkdir(exist_ok=True)
-
-          for archive in candidates:
-              print(f"Extracting: {archive.relative_to(root)}")
-              with ZipFile(archive) as zf:
-                  # Reject unsafe paths that could write outside extraction folder.
-                  for member in zf.infolist():
-                      target = (extracted / member.filename).resolve()
-                      if not target.is_relative_to(extracted.resolve()):
-                          raise SystemExit(f"Unsafe ZIP path rejected: {member.filename}")
-                  zf.extractall(extracted)
-
-          print("Extraction complete.")
-          PY
-
-      - name: Locate Android Gradle project
-        id: locate
         shell: bash
         run: |
           set -euo pipefail
-          PROJECT_DIR="$(find "$GITHUB_WORKSPACE/_signalpro_extracted" \
-            -type f \( -name settings.gradle -o -name settings.gradle.kts \) \
+
+          python3 - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          root = Path.cwd()
+          excluded = {".git", ".gradle", "build"}
+
+          candidates = [
+              p for p in root.rglob("*.zip")
+              if not any(part in excluded for part in p.parts)
+              and "_signalpro_extracted" not in p.parts
+          ]
+
+          candidates.sort(key=lambda p: (
+              "v4" not in p.name.lower(),
+              "professional" not in p.name.lower()
+          ))
+
+          if not candidates:
+              raise SystemExit("ERROR: No project ZIP found!")
+
+          output = root / "_signalpro_extracted"
+          output.mkdir(exist_ok=True)
+
+          for archive in candidates:
+              print(f"Extracting: {archive.name}")
+
+              with ZipFile(archive) as zf:
+                  for member in zf.infolist():
+                      target = (output / member.filename).resolve()
+
+                      if not target.is_relative_to(output.resolve()):
+                          raise SystemExit(
+                              f"Unsafe ZIP path: {member.filename}"
+                          )
+
+                  zf.extractall(output)
+
+          print("ZIP extraction successful!")
+          PY
+
+      # 5. Locate Android project
+      - name: Locate Android Gradle project
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          PROJECT_DIR="$(find \
+            "$GITHUB_WORKSPACE/_signalpro_extracted" \
+            -type f \
+            \( -name settings.gradle \
+            -o -name settings.gradle.kts \) \
             -print -quit | xargs -r dirname)"
 
-          # Also accept a project already present in the repository root.
           if [ -z "$PROJECT_DIR" ]; then
-            PROJECT_DIR="$(find "$GITHUB_WORKSPACE" \
-              -path "$GITHUB_WORKSPACE/.git" -prune -o \
-              -path "$GITHUB_WORKSPACE/_signalpro_extracted" -prune -o \
-              -type f \( -name settings.gradle -o -name settings.gradle.kts \) \
-              -print -quit | xargs -r dirname)"
-          fi
-
-          if [ -z "$PROJECT_DIR" ]; then
-            echo "::error::No settings.gradle or settings.gradle.kts found after ZIP extraction. Check that the uploaded ZIP contains the Android Gradle project."
-            echo "ZIP contents (first 100 paths):"
-            find "$GITHUB_WORKSPACE/_signalpro_extracted" -maxdepth 5 -print | head -100 || true
+            echo "::error::Android Gradle project not found!"
+            find "$GITHUB_WORKSPACE/_signalpro_extracted" \
+              -maxdepth 5 -print | head -100
             exit 1
           fi
 
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "Android project found: $PROJECT_DIR"
 
+          echo "Project found: $PROJECT_DIR"
+
+      # 6. Setup Gradle
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
 
+      # 7. Build APK
       - name: Build debug APK
         shell: bash
         run: |
           set -euo pipefail
+
           cd "$PROJECT_DIR"
 
           if [ -f "./gradlew" ]; then
@@ -121,20 +132,30 @@ jobs:
             gradle --no-daemon assembleDebug
           fi
 
-      - name: Find APK
-        id: apk
+      # 8. Find APK
+      - name: Find and prepare APK
         shell: bash
         run: |
           set -euo pipefail
-          APK_PATH="$(find "$PROJECT_DIR" -type f -path "*/build/outputs/apk/*/*.apk" -print -quit)"
+
+          APK_PATH="$(find "$PROJECT_DIR" \
+            -type f \
+            -path "*/build/outputs/apk/*/*.apk" \
+            -print -quit)"
+
           if [ -z "$APK_PATH" ]; then
-            echo "::error::Gradle finished but no APK was found."
+            echo "::error::APK not found!"
             exit 1
           fi
-          mkdir -p "$GITHUB_WORKSPACE/apk-output"
-          cp "$APK_PATH" "$GITHUB_WORKSPACE/apk-output/Signal-Pro.apk"
-          echo "APK copied to apk-output/Signal-Pro.apk"
 
+          mkdir -p "$GITHUB_WORKSPACE/apk-output"
+
+          cp "$APK_PATH" \
+            "$GITHUB_WORKSPACE/apk-output/Signal-Pro.apk"
+
+          echo "APK prepared successfully!"
+
+      # 9. Upload APK
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
