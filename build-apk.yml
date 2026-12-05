@@ -1,0 +1,87 @@
+name: Build Signal Pro APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Locate Android project
+        run: |
+          PROJECT_DIR=$(dirname "$(find . -name settings.gradle -print -quit)")
+          test -f "$PROJECT_DIR/settings.gradle"
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+      - name: Validate modular HTML, CSS and JavaScript
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import re
+          html_files = list(Path(".").glob("**/app/src/main/assets/index.html"))
+          if not html_files:
+              raise SystemExit("Could not find app/src/main/assets/index.html")
+          assets = html_files[0].parent
+          html = html_files[0].read_text(encoding="utf-8")
+          required = ["style.css", "app-config.js", "data/coinversa-client.js"]
+          for name in required:
+              if not (assets / name).is_file():
+                  raise SystemExit(f"Missing required asset: {name}")
+          scripts = re.findall(r'<script src="([^"]+)"', html)
+          if not scripts:
+              raise SystemExit("No runtime scripts found in index.html")
+          for name in scripts:
+              if name.startswith("https://") or name.startswith("http://"):
+                  continue
+              if not (assets / name).is_file():
+                  raise SystemExit(f"Missing script referenced by index.html: {name}")
+          if 'href="style.css"' not in html:
+              raise SystemExit("index.html is missing style.css reference")
+          if html.lstrip().startswith(chr(96)*3) or html.rstrip().endswith(chr(96)*3):
+              raise SystemExit("Remove Markdown code fences from index.html")
+          backend = Path("backend/server.mjs")
+          if not backend.is_file() or not Path("backend/package.json").is_file():
+              raise SystemExit("Missing Coinversa backend source")
+          print(f"Validated {len(scripts)} ordered runtime scripts")
+          PY
+          find "$(dirname "$(find . -path '*/app/src/main/assets/index.html' -print -quit)")" -name '*.js' -print0 | while IFS= read -r -d '' file; do node --check "$file"; done
+          node --check backend/server.mjs
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          accept-android-sdk-licenses: true
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build APK
+        run: gradle -p "$PROJECT_DIR" --no-daemon assembleDebug
+
+      - name: Prepare APK
+        run: |
+          APK=$(find "$PROJECT_DIR" -path '*/app/build/outputs/apk/debug/app-debug.apk' -print -quit)
+          test -n "$APK"
+          cp "$APK" Signal-Pro.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Signal-Pro-APK
+          path: Signal-Pro.apk
+          if-no-files-found: error
