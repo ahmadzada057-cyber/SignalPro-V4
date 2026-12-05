@@ -19,28 +19,43 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      # 1. Checkout repository
+      # 1. Checkout
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # 2. Setup Java
+      # 2. Java
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
 
-      # 3. Setup Android SDK
+      # 3. Android SDK setup without additional packages
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
         with:
           accept-android-sdk-licenses: true
-          packages: |
-            platform-tools
-            platforms;android-35
-            build-tools;35.0.0
+          packages: ''
 
-      # 4. Automatically extract uploaded ZIP
+      # 4. Install SDK packages separately
+      - name: Install Android SDK packages
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "Android SDK location:"
+          echo "$ANDROID_HOME"
+
+          yes | sdkmanager --sdk_root="$ANDROID_HOME" --licenses
+
+          sdkmanager --sdk_root="$ANDROID_HOME" --install \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
+
+          echo "Android SDK packages installed."
+
+      # 5. Extract ZIP
       - name: Extract uploaded project ZIP
         shell: bash
         run: |
@@ -51,12 +66,17 @@ jobs:
           from zipfile import ZipFile
 
           root = Path.cwd()
-          excluded = {".git", ".gradle", "build"}
+
+          excluded = {
+              ".git",
+              ".gradle",
+              "build",
+              "_signalpro_extracted"
+          }
 
           candidates = [
               p for p in root.rglob("*.zip")
               if not any(part in excluded for part in p.parts)
-              and "_signalpro_extracted" not in p.parts
           ]
 
           candidates.sort(key=lambda p: (
@@ -65,13 +85,13 @@ jobs:
           ))
 
           if not candidates:
-              raise SystemExit("ERROR: No project ZIP found!")
+              raise SystemExit("ERROR: Project ZIP not found!")
 
           output = root / "_signalpro_extracted"
           output.mkdir(exist_ok=True)
 
           for archive in candidates:
-              print(f"Extracting: {archive.name}")
+              print("Extracting:", archive.name)
 
               with ZipFile(archive) as zf:
                   for member in zf.infolist():
@@ -79,7 +99,7 @@ jobs:
 
                       if not target.is_relative_to(output.resolve()):
                           raise SystemExit(
-                              f"Unsafe ZIP path: {member.filename}"
+                              "Unsafe ZIP entry: " + member.filename
                           )
 
                   zf.extractall(output)
@@ -87,7 +107,7 @@ jobs:
           print("ZIP extraction successful!")
           PY
 
-      # 5. Locate Android project
+      # 6. Locate Android project
       - name: Locate Android Gradle project
         shell: bash
         run: |
@@ -102,8 +122,10 @@ jobs:
 
           if [ -z "$PROJECT_DIR" ]; then
             echo "::error::Android Gradle project not found!"
+
             find "$GITHUB_WORKSPACE/_signalpro_extracted" \
               -maxdepth 5 -print | head -100
+
             exit 1
           fi
 
@@ -111,13 +133,13 @@ jobs:
 
           echo "Project found: $PROJECT_DIR"
 
-      # 6. Setup Gradle
+      # 7. Gradle
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
 
-      # 7. Build APK
+      # 8. Build APK
       - name: Build debug APK
         shell: bash
         run: |
@@ -132,7 +154,7 @@ jobs:
             gradle --no-daemon assembleDebug
           fi
 
-      # 8. Find APK
+      # 9. Find APK
       - name: Find and prepare APK
         shell: bash
         run: |
@@ -155,7 +177,7 @@ jobs:
 
           echo "APK prepared successfully!"
 
-      # 9. Upload APK
+      # 10. Upload APK
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
