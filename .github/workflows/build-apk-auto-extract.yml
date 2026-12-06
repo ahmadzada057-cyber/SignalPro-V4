@@ -1,91 +1,94 @@
-name: Build Signal Pro APK (Direct Coinversa API)
+
+name: Build SIGNAL PRO Android APK
 
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches:
+      - main
     paths:
-      - 'SignalPro-V4-Professional-Modular.zip'
-      - '.github/workflows/build-apk-auto-extract.yml'
+      - 'src/**'
+      - 'public/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'capacitor.config.ts'
+      - '.github/workflows/build-apk.yml'
 
 permissions:
   contents: read
 
 jobs:
-  build:
+  build-apk:
+    name: Build Android APK
     runs-on: ubuntu-latest
+    timeout-minutes: 45
+
     steps:
-      - name: Checkout repository
+      - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Extract Signal PRO project ZIP
-        shell: bash
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Check APP_URL
+        env:
+          APP_URL: ${{ vars.APP_URL }}
         run: |
-          set -euo pipefail
-          test -f SignalPro-V4-Professional-Modular.zip
-          mkdir -p "$RUNNER_TEMP/signalpro-src"
-          python3 - <<'PY'
-          from pathlib import Path
-          from zipfile import ZipFile
-          archive = Path('SignalPro-V4-Professional-Modular.zip')
-          dest = Path(__import__('os').environ['RUNNER_TEMP']) / 'signalpro-src'
-          with ZipFile(archive) as z:
-              for item in z.infolist():
-                  target = (dest / item.filename).resolve()
-                  if not target.is_relative_to(dest.resolve()):
-                      raise SystemExit(f'Unsafe ZIP entry: {item.filename}')
-              z.extractall(dest)
-          PY
-          PROJECT_DIR="$(find "$RUNNER_TEMP/signalpro-src" -type f -name settings.gradle -print -quit | xargs -r dirname)"
-          if [ -z "$PROJECT_DIR" ]; then
-            echo 'Android Gradle project not found in ZIP.'
+          if [ -z "$APP_URL" ]; then
+            echo "ERROR: APP_URL is missing"
             exit 1
           fi
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "Using project: $PROJECT_DIR"
 
-      - name: Validate JavaScript modules
-        shell: bash
-        run: |
-          set -euo pipefail
-          ASSETS="$PROJECT_DIR/app/src/main/assets"
-          test -f "$ASSETS/index.html"
-          test -f "$ASSETS/data/coinversa-client.js"
-          ! test -d "$PROJECT_DIR/backend"
-          while IFS= read -r -d '' file; do node --check "$file"; done < <(find "$ASSETS" -type f -name '*.js' -print0)
+          case "$APP_URL" in
+            https://*) echo "APP_URL verified" ;;
+            *) echo "APP_URL must use HTTPS"; exit 1 ;;
+          esac
 
-      - name: Set up Java
+      - name: Install Dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: TypeScript Check
+        run: npm run typecheck
+
+      - name: ESLint Check
+        run: npm run lint
+
+      - name: Build Next.js App
+        run: npm run build
+
+      - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v4
-        with:
-          accept-android-sdk-licenses: true
-          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
 
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
-
-      - name: Build debug APK
-        shell: bash
-        run: gradle -p "$PROJECT_DIR" --no-daemon assembleDebug
-
-      - name: Prepare APK
-        shell: bash
+      - name: Prepare Capacitor
         run: |
-          set -euo pipefail
-          APK="$(find "$PROJECT_DIR" -path '*/build/outputs/apk/debug/*.apk' -print -quit)"
-          test -n "$APK"
-          cp "$APK" Signal-Pro.apk
+          mkdir -p www
+          if [ ! -d android ]; then
+            npx cap add android
+          fi
+        env:
+          CAPACITOR_SERVER_URL: ${{ vars.APP_URL }}
 
-      - name: Upload APK artifact
+      - name: Sync Android
+        run: npx cap sync android
+        env:
+          CAPACITOR_SERVER_URL: ${{ vars.APP_URL }}
+
+      - name: Build APK
+        working-directory: android
+        run: ./gradlew assembleDebug --no-daemon
+
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: Signal-Pro-APK
-          path: Signal-Pro.apk
+          name: SIGNAL-PRO-VIP-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+          retention-days: 14
